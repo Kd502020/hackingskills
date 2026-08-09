@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "permissions": {
+    "additionalDirectories": ["~/.bbhunt"],
+    "allow": [
+      "Read",
+      "Glob",
+      "Grep",
+      "WebSearch",
+      "WebFetch",
+      "TodoWrite",
+      "Bash(bbhunt:*)",
+      "Bash(./bin/bbhunt:*)",
+      "Bash(./bbq.sh:*)",
+      "Bash(python3 lib/req.py:*)",
+      "Bash(python3 lib/authn.py:*)",
+      "Bash(python3 lib/browser.py:*)",
+      "Bash(python3 lib/oob.py:*)",
+      "Bash(python3 lib/matrix.py:*)",
+      "Bash(python3 lib/discover.py:*)",
+      "Bash(python3 lib/race.py:*)",
+      "Bash(python3 lib/auto.py:*)",
+      "Bash(python3 lib/scope_filter.py:*)",
+      "Bash(python3 -m py_compile:*)",
+      "Bash(python3 -c:*)",
+      "Bash(bash -n:*)",
+      "Bash(shellcheck:*)",
+      "Bash(ls:*)",
+      "Bash(cat:*)",
+      "Bash(head:*)",
+      "Bash(tail:*)",
+      "Bash(wc:*)",
+      "Bash(find:*)",
+      "Bash(grep:*)",
+      "Bash(rg:*)",
+      "Bash(jq:*)",
+      "Bash(sort:*)",
+      "Bash(uniq:*)",
+      "Bash(diff:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)"
+    ],
+    "deny": [
+      "Bash(rm -rf:*)",
+      "Bash(rm -fr:*)",
+      "Bash(sudo:*)",
+      "Bash(git push:*)",
+      "Read(engagements/*/identities.yaml)",
+      "Read(engagements/*/.secrets/**)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR:-.}/lib/hook_scope.py\"",
+            "timeout": 15,
+            "statusMessage": "scope gate"
+          }
+        ]
+      }
+    ]
+  }
+}

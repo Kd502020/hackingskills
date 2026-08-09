@@ -1,0 +1,25 @@
+program: {{NAME}}
+engagement_type: bug_bounty
+
+# Required. The program page granting permission to test.
+authorized_by: "{{AUTH}}"
+
+targets:
+{{TARGETS}}
+
+in_scope:
+{{SCOPE}}
+
+out_of_scope:
+  # Third-party SaaS under your wildcard belongs here — resolve first and
+  # check where CNAMEs land. See bb-recon/references/scope-rules.md.
+  []
+
+rules_of_engagement:
+  handle: "{{HANDLE}}"
+  max_requests_per_second: 5
+  identifying_header: "X-Bug-Bounty: {{HANDLE}}"
+  active_scanning_allowed: true
+  allow_bare_ips: false
+  # Record the answer if you asked about agent testing:
+  # agent_testing_confirmed: "asked YYYY-MM-DD, confirmed in ticket #..."

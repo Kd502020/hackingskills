@@ -1,0 +1,670 @@
+#!/usr/bin/env python3
+"""bbhunt — engagement harness for agent-driven security testing.
+
+The deterministic parts live here: authorization gates, scope filtering, rate
+limits, the recon pipeline. The reasoning lives in the agent, driven by the
+skills in skills/.
+
+    bbhunt init acme --type pentest --url https://app.acme.com \\
+        --authorized-by "SoW-2026-0418" --window 2026-08-01:2026-08-22 \\
+        --contact "soc@acme.example"
+    bbhunt creds acme --add user_a --role standard --email a+t@you.dev
+    bbhunt check acme
+    bbhunt recon acme
+    bbhunt run acme --mode authenticated
+
+Capability commands the agent drives itself, all scope-gated and rate-limited:
+
+    bbhunt req acme user_b -X GET https://app.acme.com/api/v1/documents/7f3a
+    bbhunt login acme --all          # replay login recipes, incl. local TOTP
+    bbhunt session acme              # which identities have a live session
+    bbhunt browse acme routes /app   # real browser: SPA routes, DOM proofs
+    bbhunt oob acme start            # callback channel for blind classes
+    bbhunt matrix acme probe ...     # the access-control matrix, mechanically
+    bbhunt js acme                   # JS bundles: endpoints and secrets
+    bbhunt api acme                  # swagger / openapi / graphql / actuator
+    bbhunt params acme --url ...     # parameters nobody documented
+    bbhunt content acme --url ...    # path discovery, 404-calibrated
+    bbhunt takeover acme             # dangling CNAMEs
+    bbhunt race acme user_a --url .. # N requests that arrive together
+    bbhunt watch acme                # continuous recon, cron-friendly
+    bbhunt auto acme                 # the unattended loop: recon → agent → repeat
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import time
+from datetime import date
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE / "lib"))
+
+import kickoff  # noqa: E402
+from engagement import Engagement, PreconditionError  # noqa: E402
+
+ENGAGEMENTS = Path(os.environ.get("BBHUNT_HOME", HERE / "engagements"))
+SHARE = Path(os.environ.get("BBHUNT_SHARE", Path.home() / ".bbhunt"))
+PD_TOOLS = ["subfinder", "dnsx", "httpx", "katana", "nuclei", "anew"]
+
+# Not required to run, but each one absent is a stage the pipeline skips.
+# `bbhunt check` reports them so a thin run is a visible choice, not a surprise.
+OPTIONAL_TOOLS = {
+    "gau": "historical URLs from archives (biggest single source of endpoints)",
+    "waybackurls": "historical URLs, second source",
+    "naabu": "port discovery beyond 80/443",
+    "tlsx": "certificate SAN mining — finds hosts passive DNS misses",
+    "cdncheck": "flags CDN-fronted hosts so port scans aren't wasted on them",
+    "puredns": "resolver-backed DNS bruteforce",
+    "alterx": "subdomain permutations",
+    "ffuf": "content discovery",
+    "arjun": "hidden parameter discovery",
+    "subjs": "JS file extraction",
+    "jsluice": "endpoints and secrets out of JS bundles",
+    "trufflehog": "verified secret detection",
+    "dalfox": "XSS verification",
+    "amass": "passive enumeration, second source",
+    "gowitness": "screenshots for triage",
+    "nmap": "service fingerprinting on non-web ports",
+}
+
+
+def render_settings() -> str:
+    """The unattended permission set, with paths resolved.
+
+    {{SHARE}} matters more than it looks: SecLists, PayloadsAllTheThings and
+    HowToHunt are installed there, and without it in additionalDirectories the
+    agent has the wordlists on disk and cannot open them.
+    """
+    tmpl = (HERE / "templates" / "settings.engagement.json").read_text()
+    return tmpl.replace("{{BBHUNT}}", str(HERE)).replace("{{SHARE}}", str(SHARE))
+
+
+def c(text: str, colour: str) -> str:
+    if not sys.stdout.isatty():
+        return text
+    codes = {"red": 31, "green": 32, "yellow": 33, "blue": 34, "grey": 90}
+    return f"\033[{codes.get(colour, 0)}m{text}\033[0m"
+
+
+def die(msg: str, code: int = 1):
+    print(c("✗ " + msg, "red"), file=sys.stderr)
+    sys.exit(code)
+
+
+def eng_dir(name: str) -> Path:
+    p = ENGAGEMENTS / name
+    if not p.exists():
+        die(f"No engagement '{name}'. Existing: "
+            + (", ".join(sorted(d.name for d in ENGAGEMENTS.glob('*') if d.is_dir())) or "none"))
+    return p
+
+
+# ---------------------------------------------------------------- init
+
+def cmd_init(a):
+    root = ENGAGEMENTS / a.name
+    if root.exists() and not a.force:
+        die(f"{root} already exists. Use --force to overwrite scope.yaml.")
+    root.mkdir(parents=True, exist_ok=True)
+
+    if a.type == "pentest":
+        if not a.window:
+            die("pentest engagements need --window START:END (YYYY-MM-DD:YYYY-MM-DD)")
+        if not a.contact:
+            die("pentest engagements need --contact (who to call if something breaks)")
+        try:
+            start, end = a.window.split(":")
+            date.fromisoformat(start), date.fromisoformat(end)
+        except ValueError:
+            die("--window must be YYYY-MM-DD:YYYY-MM-DD")
+        tmpl = (HERE / "templates" / "scope.pentest.yaml").read_text()
+        body = (tmpl.replace("{{NAME}}", a.name)
+                    .replace("{{AUTH}}", a.authorized_by)
+                    .replace("{{START}}", start).replace("{{END}}", end)
+                    .replace("{{CONTACT}}", a.contact)
+                    .replace("{{HANDLE}}", a.handle))
+    else:
+        tmpl = (HERE / "templates" / "scope.bugbounty.yaml").read_text()
+        body = (tmpl.replace("{{NAME}}", a.name)
+                    .replace("{{AUTH}}", a.authorized_by)
+                    .replace("{{HANDLE}}", a.handle))
+
+    roots, scopes = [], []
+    for url in a.url or []:
+        host = url.split("://")[-1].split("/")[0].split(":")[0]
+        roots.append(host)
+        scopes.append(f'  - "{host}"')
+        if host.count(".") == 1:
+            scopes.append(f'  - "*.{host}"')
+    body = body.replace("{{SCOPE}}", "\n".join(scopes) if scopes else '  - "CHANGE-ME.example.com"')
+    body = body.replace("{{TARGETS}}", "\n".join(f'  - "{u}"' for u in (a.url or [])) or "  []")
+
+    (root / "scope.yaml").write_text(body)
+    (root / "scope-roots.txt").write_text("\n".join(roots) + ("\n" if roots else ""))
+    for d in ("raw", "delta", "state", "evidence", "findings", "runs",
+              ".jars", ".secrets", ".browser"):
+        (root / d).mkdir(exist_ok=True)
+    (root / ".secrets").chmod(0o700)
+
+    # A local request helper, so "./bbq.sh user_b ..." works from in here and
+    # the agent never has to write its own wrapper (which is how per-engagement
+    # scope allowlists drifted apart).
+    shim = root / "bbq.sh"
+    shim.write_text(
+        "#!/usr/bin/env bash\n"
+        "# Scope-safe request helper for this engagement. ./bbq.sh <identity> <curl args>\n"
+        f'exec python3 "{HERE}/lib/req.py" "$@"\n')
+    shim.chmod(0o755)
+
+    # Permission allowlist for unattended runs: the capability commands are
+    # pre-approved, destructive shell is denied. bbhunt run --unattended uses it.
+    if (HERE / "templates" / "settings.engagement.json").exists():
+        (root / ".claude-settings.json").write_text(render_settings())
+
+    ident = HERE / "templates" / "identities.example.yaml"
+    tgt = root / "identities.yaml"
+    if not tgt.exists():
+        tgt.write_text(ident.read_text().replace("{{TARGET}}", (a.url or ["https://target"])[0]))
+        tgt.chmod(0o600)
+
+    (root / ".gitignore").write_text(
+        "identities.yaml\nraw/\nevidence/\n*.rejected\n.env\n"
+        ".jars/\n.secrets/\n.browser/\nstate/\nruns/\n.claude-settings.json\n")
+
+    print(c(f"✓ engagement '{a.name}' created at {root}", "green"))
+    print(f"\n  1. review    {root/'scope.yaml'}   ← confirm scope is right")
+    print(f"  2. creds     bbhunt creds {a.name} --add user_a --role standard --email ...")
+    print(f"  3. verify    bbhunt check {a.name}")
+    if a.type == "pentest":
+        print(c("\n  Confirm with the client whether they want the identifying header sent.", "yellow"))
+        print(c("  Some want the SOC blind — that has to be their explicit decision.", "yellow"))
+
+
+# --------------------------------------------------------------- creds
+
+def cmd_creds(a):
+    root = eng_dir(a.name)
+    path = root / "identities.yaml"
+    import yaml
+    data = yaml.safe_load(path.read_text()) if path.exists() else {"identities": []}
+    data.setdefault("identities", [])
+
+    if a.add:
+        env = f"BB_PASS_{a.add.upper()}"
+        if any(i["id"] == a.add for i in data["identities"]):
+            die(f"identity '{a.add}' already exists")
+        data["identities"].append({
+            "id": a.add, "role": a.role, "tenant": a.tenant,
+            "login": {"email": a.email or f"{a.add}@change.me", "password_env": env},
+        })
+        path.write_text(yaml.safe_dump(data, sort_keys=False))
+        path.chmod(0o600)
+        print(c(f"✓ added identity '{a.add}' (role={a.role} tenant={a.tenant})", "green"))
+        print(f"  set the password:  export {env}='...'")
+        print(c("  passwords never go in the file — env vars only", "grey"))
+
+    e = Engagement.load(root)
+    print(f"\n  identities ({len(e.identities)}):")
+    for i in e.identities:
+        mark = c("✓", "green") if i.resolved else c("✗ no password", "yellow")
+        print(f"    {i.id:12} role={i.role:10} tenant={i.tenant or '-':8} {mark}")
+    probs = e.check_identities("authenticated")
+    if probs:
+        print(c("\n  not ready for authenticated testing:", "yellow"))
+        for p in probs:
+            print("    - " + p)
+
+
+# --------------------------------------------------------------- check
+
+def cmd_check(a):
+    root = eng_dir(a.name)
+    e = Engagement.load(root)
+    print(e.summary())
+
+    print("\n  " + c("authorization", "blue"))
+    try:
+        e.check_authorization()
+        print(c("    ✓ authorization preconditions met", "green"))
+    except PreconditionError as ex:
+        print(c("    ✗ " + str(ex), "red"))
+        return 1
+
+    print("\n  " + c("identities", "blue"))
+    probs = e.check_identities("authenticated")
+    if probs:
+        print(c("    authenticated mode blocked:", "yellow"))
+        for p in probs:
+            print("      - " + p)
+    else:
+        print(c("    ✓ ready for authenticated testing", "green"))
+
+    print("\n  " + c("tooling", "blue"))
+    missing = [t for t in PD_TOOLS if not shutil.which(t)]
+    for t in PD_TOOLS:
+        print(f"    {c('✓','green') if shutil.which(t) else c('✗','red')} {t}")
+    if missing:
+        print(c(f"    run ./install.sh to install: {', '.join(missing)}", "yellow"))
+
+    absent = {t: why for t, why in OPTIONAL_TOOLS.items() if not shutil.which(t)}
+    print("\n  " + c(f"optional tools ({len(OPTIONAL_TOOLS) - len(absent)}/"
+                     f"{len(OPTIONAL_TOOLS)} present)", "blue"))
+    if absent:
+        # Named individually because "recon ran" and "recon ran with the
+        # archive stage missing" produce very different endpoint counts, and
+        # the second one is indistinguishable from a quiet target.
+        for t, why in absent.items():
+            print(f"    {c('·', 'grey')} {t:14} {c(why, 'grey')}")
+        print(c(f"    ./install.sh installs these; each absent one is a stage "
+                f"the pipeline skips", "grey"))
+    else:
+        print(c("    ✓ every optional stage available", "green"))
+
+    print("\n  " + c("workflow state", "blue"))
+    for f, why in [("app-model.md", "bb-understand — required before testing"),
+                   ("coverage.md", "bb-test — OWASP coverage tracking"),
+                   ("candidates.jsonl", "bb-test output")]:
+        ok = (root / f).exists()
+        print(f"    {c('✓','green') if ok else c('·','grey')} {f:20} {c(why,'grey')}")
+    return 0
+
+
+# --------------------------------------------------------------- recon
+
+def cmd_recon(a):
+    root = eng_dir(a.name)
+    e = Engagement.load(root)
+    try:
+        e.check_authorization()
+    except PreconditionError as ex:
+        die(str(ex))
+
+    missing = [t for t in PD_TOOLS if not shutil.which(t)]
+    if missing:
+        die(f"missing tools: {', '.join(missing)}. Run ./install.sh")
+
+    if not e.active_scanning_allowed:
+        print(c("  active_scanning_allowed is false — passive stages only", "yellow"))
+
+    env = dict(os.environ,
+               ENG_ROOT=str(root),
+               RATE=str(e.rate_limit),
+               ID_HEADER=e.identifying_header,
+               ACTIVE="1" if e.active_scanning_allowed else "0",
+               SCOPE_FILTER=str(HERE / "lib" / "scope_filter.py"))
+    rc = subprocess.call(["bash", str(HERE / "lib" / "recon.sh")], env=env)
+    if rc == 0:
+        new = root / "delta" / "new-subs.txt"
+        n = len(new.read_text().split()) if new.exists() else 0
+        print(c(f"\n✓ recon complete — {n} new assets since last run", "green"))
+        print(f"  next:  bbhunt run {a.name}   (starts with bb-understand)")
+    return rc
+
+
+# ----------------------------------------------------------------- run
+
+
+
+# ------------------------------------------------- capability passthrough
+
+def _tool(script: str, name: str, rest: list[str]) -> int:
+    """Run a lib tool against an engagement. The tools enforce their own gates."""
+    root = eng_dir(name)
+    env = dict(os.environ, BBHUNT_ENG=str(root))
+    return subprocess.call([sys.executable, str(HERE / "lib" / script), *rest],
+                           env=env, cwd=root)
+
+
+def cmd_req(a):
+    return _tool("req.py", a.name, a.args)
+
+
+def cmd_login(a):
+    action = "ensure" if a.ensure else ("verify" if a.verify else "login")
+    rest = [action] + (["--all"] if a.all or not a.identity else [a.identity])
+    return _tool("authn.py", a.name, rest)
+
+
+def cmd_session(a):
+    return _tool("authn.py", a.name, ["status"])
+
+
+def cmd_browse(a):
+    return _tool("browser.py", a.name, a.args)
+
+
+def cmd_oob(a):
+    return _tool("oob.py", a.name, a.args)
+
+
+def cmd_matrix(a):
+    return _tool("matrix.py", a.name, a.args)
+
+
+# -- discovery: the surface a crawler cannot reach -----------------------
+
+def _discover(sub: str, a, extra: list[str] | None = None) -> int:
+    return _tool("discover.py", a.name,
+                 ["--engagement", str(eng_dir(a.name)), sub, *(extra or []), *a.args])
+
+
+def cmd_js(a):
+    return _discover("js", a)
+
+
+def cmd_api(a):
+    return _discover("api", a)
+
+
+def cmd_params(a):
+    return _discover("params", a)
+
+
+def cmd_content(a):
+    return _discover("content", a)
+
+
+def cmd_takeover(a):
+    return _discover("takeover", a)
+
+
+def cmd_race(a):
+    return _tool("race.py", a.name,
+                 ["--engagement", str(eng_dir(a.name)), a.identity, *a.args])
+
+
+def cmd_auto(a):
+    """The unattended loop. Preconditions are re-checked every cycle inside it."""
+    root = eng_dir(a.name)
+    e = Engagement.load(root)
+    try:
+        e.check_authorization()
+    except PreconditionError as ex:
+        die(str(ex))
+
+    if a.mode == "authenticated":
+        probs = e.check_identities("authenticated")
+        if probs:
+            print(c("✗ authenticated mode blocked:", "red"), file=sys.stderr)
+            for p in probs:
+                print("  - " + p, file=sys.stderr)
+            die("fix the above, or run with --mode unauthenticated")
+
+    settings = root / ".claude-settings.json"
+    if not settings.exists():
+        settings.write_text(render_settings())
+        print(c(f"  wrote {settings.name} (capability commands pre-approved)", "grey"))
+
+    argv = [sys.executable, str(HERE / "lib" / "auto.py"),
+            "--engagement", str(root),
+            "--cycles", str(a.cycles), "--interval", str(a.interval),
+            "--max-turns", str(a.max_turns), "--mode", a.mode,
+            "--recon-every", str(a.recon_every)]
+    if a.until:
+        argv += ["--until", a.until]
+    if a.dry_run:
+        argv.append("--dry-run")
+    return subprocess.call(argv, cwd=root,
+                           env=dict(os.environ, BBHUNT_ENG=str(root)))
+
+
+def cmd_watch(a):
+    """Continuous coverage. New assets and new endpoints are the whole point."""
+    root = eng_dir(a.name)
+    while True:
+        rc = cmd_recon(a)
+        new_hosts = (root / "delta" / "new-subs.txt")
+        new_eps = (root / "delta" / "new-endpoints.txt")
+        n_h = len(new_hosts.read_text().split()) if new_hosts.exists() else 0
+        n_e = len(new_eps.read_text().split()) if new_eps.exists() else 0
+        stamp = f"{date.today()} {n_h} new hosts, {n_e} new endpoints (rc={rc})"
+        with (root / "state" / "watch.log").open("a") as f:
+            f.write(stamp + "\n")
+        print(c(f"  {stamp}", "green" if (n_h or n_e) else "grey"))
+        if not a.interval:
+            return rc
+        if n_h or n_e:
+            print(c(f"  → worth a session: bbhunt run {a.name}", "yellow"))
+        time.sleep(a.interval * 60)
+
+
+def cmd_run(a):
+    root = eng_dir(a.name)
+    e = Engagement.load(root)
+    try:
+        e.check_authorization()
+    except PreconditionError as ex:
+        die(str(ex))
+
+    if a.mode == "authenticated":
+        probs = e.check_identities("authenticated")
+        if probs:
+            print(c("✗ authenticated mode blocked:", "red"), file=sys.stderr)
+            for p in probs:
+                print("  - " + p, file=sys.stderr)
+            die("fix the above, or run with --mode unauthenticated")
+
+    prompt = kickoff.build(
+        name=a.name, root=root, summary=e.summary(), mode=a.mode,
+        skills=HERE / "skills", rate=e.rate_limit, marker=e.marker,
+        share=SHARE, unattended=a.unattended,
+    )
+    (root / "kickoff.md").write_text(prompt)
+
+    print(e.summary())
+    print(c(f"\n  mode: {a.mode}   skills: {HERE/'skills'}", "blue"))
+
+    if a.dry_run or not shutil.which("claude"):
+        if not shutil.which("claude"):
+            print(c("\n  'claude' CLI not found — printing the kickoff instead.", "yellow"))
+        print(c(f"\n  kickoff written to {root/'kickoff.md'}", "grey"))
+        print("\n" + prompt)
+        return 0
+
+    argv = ["claude", "--add-dir", str(HERE / "skills"), "--add-dir", str(root)]
+    settings = root / ".claude-settings.json"
+    if a.unattended:
+        if not settings.exists():
+            settings.write_text(render_settings())
+        argv += ["--settings", str(settings), "--permission-mode", "acceptEdits"]
+        print(c(f"  unattended: capability commands pre-approved via "
+                f"{settings.name}", "blue"))
+        print(c("  destructive shell stays denied; Tier 3 still stops and asks.",
+                "grey"))
+    if a.yolo:
+        argv.append("--dangerously-skip-permissions")
+        print(c("  --yolo: EVERY permission prompt is skipped, including ones the "
+                "allowlist denies.", "red"))
+        print(c("  The scope gate and the window check are in code and still hold. "
+                "Nothing else does.", "red"))
+    argv.append(prompt)
+
+    env = dict(os.environ, BBHUNT_ENG=str(root))
+    print(c("\n  launching agent…\n", "green"))
+    return subprocess.call(argv, cwd=root, env=env)
+
+
+# -------------------------------------------------------------- status
+
+def cmd_status(a):
+    if not ENGAGEMENTS.exists() or not any(ENGAGEMENTS.iterdir()):
+        print("no engagements yet.  bbhunt init <name> --type bug_bounty ...")
+        return 0
+    for d in sorted(p for p in ENGAGEMENTS.glob("*") if p.is_dir()):
+        try:
+            e = Engagement.load(d)
+        except PreconditionError:
+            print(f"  {d.name:20} {c('(no scope.yaml)','grey')}")
+            continue
+        try:
+            e.check_authorization()
+            state = c("authorized", "green")
+        except PreconditionError as ex:
+            first = str(ex).splitlines()[2].strip(" -") if len(str(ex).splitlines()) > 2 else "blocked"
+            state = c(f"blocked: {first[:44]}", "red")
+        model = c("model ✓", "green") if (d / "app-model.md").exists() else c("no model", "yellow")
+        cands = d / "candidates.jsonl"
+        n = len(cands.read_text().strip().splitlines()) if cands.exists() else 0
+        print(f"  {d.name:20} {e.engagement_type:11} {state:34} {model:20} {n} candidates")
+    return 0
+
+
+def main():
+    p = argparse.ArgumentParser(prog="bbhunt", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    i = sub.add_parser("init", help="create an engagement")
+    i.add_argument("name")
+    i.add_argument("--type", choices=["bug_bounty", "pentest"], default="bug_bounty")
+    i.add_argument("--url", action="append", help="target URL (repeatable)")
+    i.add_argument("--authorized-by", required=True,
+                   help="program page URL, or signed SoW reference")
+    i.add_argument("--window", help="pentest only: YYYY-MM-DD:YYYY-MM-DD")
+    i.add_argument("--contact", help="pentest only: emergency contact")
+    i.add_argument("--handle", default="tester", help="your handle, used in artifact markers")
+    i.add_argument("--force", action="store_true")
+    i.set_defaults(fn=cmd_init)
+
+    cr = sub.add_parser("creds", help="manage test identities")
+    cr.add_argument("name")
+    cr.add_argument("--add", help="identity id, e.g. user_a")
+    cr.add_argument("--role", default="standard")
+    cr.add_argument("--tenant", default="org_1")
+    cr.add_argument("--email", default="")
+    cr.set_defaults(fn=cmd_creds)
+
+    ck = sub.add_parser("check", help="verify preconditions and tooling")
+    ck.add_argument("name"); ck.set_defaults(fn=cmd_check)
+
+    rc = sub.add_parser("recon", help="run the scope-filtered recon pipeline")
+    rc.add_argument("name"); rc.set_defaults(fn=cmd_recon)
+
+    rn = sub.add_parser("run", help="launch the agent on this engagement")
+    rn.add_argument("name")
+    rn.add_argument("--mode", choices=["unauthenticated", "authenticated"],
+                    default="authenticated")
+    rn.add_argument("--dry-run", action="store_true", help="print the kickoff, don't launch")
+    rn.add_argument("--unattended", action="store_true",
+                    help="pre-approve the capability commands; nobody is watching")
+    rn.add_argument("--yolo", action="store_true",
+                    help="skip every permission prompt (the code gates still hold)")
+    rn.set_defaults(fn=cmd_run)
+
+    st = sub.add_parser("status", help="list engagements"); st.set_defaults(fn=cmd_status)
+
+    # -- capability commands: the agent drives these itself --------------
+
+    rq = sub.add_parser("req", help="one scope-gated request as an identity")
+    rq.add_argument("name")
+    rq.add_argument("args", nargs=argparse.REMAINDER, help="<identity> <curl args> <url>")
+    rq.set_defaults(fn=cmd_req)
+
+    lg = sub.add_parser("login", help="replay a login recipe (TOTP generated locally)")
+    lg.add_argument("name"); lg.add_argument("identity", nargs="?")
+    lg.add_argument("--all", action="store_true")
+    lg.add_argument("--ensure", action="store_true",
+                    help="verify first; log in only if the session is dead")
+    lg.add_argument("--verify", action="store_true",
+                    help="only check who the server thinks each session is")
+    lg.set_defaults(fn=cmd_login)
+
+    ss = sub.add_parser("session", help="which identities have a live session")
+    ss.add_argument("name"); ss.set_defaults(fn=cmd_session)
+
+    br = sub.add_parser("browse", help="real browser: SPA routes, DOM proofs, login")
+    br.add_argument("name")
+    br.add_argument("args", nargs=argparse.REMAINDER,
+                    help="routes|login|dialog|shot|open ...")
+    br.set_defaults(fn=cmd_browse)
+
+    ob = sub.add_parser("oob", help="out-of-band callback channel for blind classes")
+    ob.add_argument("name")
+    ob.add_argument("args", nargs=argparse.REMAINDER,
+                    help="start|payload|check|log|stop ...")
+    ob.set_defaults(fn=cmd_oob)
+
+    mx = sub.add_parser("matrix", help="run the access-control matrix mechanically")
+    mx.add_argument("name")
+    mx.add_argument("args", nargs=argparse.REMAINDER, help="probe|run ...")
+    mx.set_defaults(fn=cmd_matrix)
+
+    wt = sub.add_parser("watch", help="re-run recon on an interval, report the delta")
+    wt.add_argument("name")
+    wt.add_argument("--interval", type=int, default=0,
+                    help="minutes between runs (default: run once and exit)")
+    wt.set_defaults(fn=cmd_watch)
+
+    # -- discovery -------------------------------------------------------
+
+    jsp = sub.add_parser("js", help="fetch JS bundles: endpoints and secrets")
+    jsp.add_argument("name")
+    jsp.add_argument("args", nargs=argparse.REMAINDER, help="--limit N --identity ID")
+    jsp.set_defaults(fn=cmd_js)
+
+    apip = sub.add_parser("api", help="swagger/openapi/graphql/actuator surface")
+    apip.add_argument("name")
+    apip.add_argument("args", nargs=argparse.REMAINDER, help="--limit N --identity ID")
+    apip.set_defaults(fn=cmd_api)
+
+    # --url goes through the REMAINDER like every other passthrough command.
+    # Declaring it here instead looks tidier and does not work: REMAINDER after
+    # a positional swallows the option before argparse can bind it.
+    pp = sub.add_parser("params", help="parameters the handler reads but nobody documents")
+    pp.add_argument("name")
+    pp.add_argument("args", nargs=argparse.REMAINDER,
+                    help="--url URL [--identity ID] [--wordlist F]")
+    pp.set_defaults(fn=cmd_params)
+
+    cp = sub.add_parser("content", help="wordlist path discovery, 404-calibrated")
+    cp.add_argument("name")
+    cp.add_argument("args", nargs=argparse.REMAINDER,
+                    help="--url URL [--wordlist F] [--ext php,json] [--limit N]")
+    cp.set_defaults(fn=cmd_content)
+
+    tk = sub.add_parser("takeover", help="dangling CNAMEs against known services")
+    tk.add_argument("name")
+    tk.add_argument("args", nargs=argparse.REMAINDER, help="--check-http")
+    tk.set_defaults(fn=cmd_takeover)
+
+    rcp = sub.add_parser("race", help="N requests that arrive together")
+    rcp.add_argument("name")
+    rcp.add_argument("identity")
+    rcp.add_argument("args", nargs=argparse.REMAINDER,
+                     help="--url URL [-X POST] [-d BODY] [--count N] [--baseline]")
+    rcp.set_defaults(fn=cmd_race)
+
+    # -- the loop --------------------------------------------------------
+
+    au = sub.add_parser("auto", help="unattended loop: recon → agent → repeat")
+    au.add_argument("name")
+    au.add_argument("--cycles", type=int, default=0, help="0 = until stopped")
+    au.add_argument("--interval", type=int, default=60, help="minutes between cycles")
+    au.add_argument("--max-turns", type=int, default=120, help="turn budget per cycle")
+    au.add_argument("--recon-every", type=int, default=4,
+                    help="re-run recon every N cycles")
+    au.add_argument("--mode", choices=["unauthenticated", "authenticated"],
+                    default="authenticated")
+    au.add_argument("--until", help="stop after this date, YYYY-MM-DD")
+    au.add_argument("--dry-run", action="store_true",
+                    help="print the first cycle's brief and stop")
+    au.set_defaults(fn=cmd_auto)
+
+    a = p.parse_args()
+    ENGAGEMENTS.mkdir(parents=True, exist_ok=True)
+    try:
+        sys.exit(a.fn(a) or 0)
+    except PreconditionError as ex:
+        die(str(ex))
+    except KeyboardInterrupt:
+        print(c("\ninterrupted", "yellow")); sys.exit(130)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,52 @@
+# Test identities. Passwords live in environment variables, never in this file.
+# chmod 600, and it is gitignored by default.
+#
+# Authenticated testing needs at least two accounts that share a role and
+# tenant — that pair is what makes horizontal access control provable without
+# touching a real user's records.
+
+#
+# The `login:` block is a recipe, not documentation — `bbhunt login` replays it,
+# so a session that dies mid-run is re-established without a human. Fields are
+# documented in the header of lib/authn.py. A TOTP seed for an account you own
+# goes in .secrets/<id>.totp and the code is generated at request time.
+#
+# identities:
+#   - id: user_a
+#     role: standard
+#     tenant: org_1
+#     login:
+#       email: "a+test@you.dev"
+#       password_env: BB_PASS_USER_A
+#       totp_secret_file: .secrets/user_a.totp   # optional second factor
+#       method: json                             # json | form | browser
+#       url: "https://app.example.com/api/login"
+#       fields: {email: "{email}", password: "{password}", totp_code: "{totp}"}
+#       token_path: "data.access_token"          # or token_from: "cookie:session"
+#       token_header: "Authorization: Bearer {token}"
+#       verify: "https://app.example.com/api/users/me"
+#       verify_expect: "a+test@you.dev"          # must appear, or the session is dead
+#
+# Use `method: browser` when curl cannot replay the flow — SSO, a JS-computed
+# nonce, or a login form behind a CAPTCHA. That opens a visible browser, you
+# clear the gate yourself once, and the captured session is reused after that.
+
+target: {{TARGET}}
+
+identities: []
+  # - id: user_a
+  #   role: standard
+  #   tenant: org_1
+  #   login: { email: "a+test@you.dev", password_env: "BB_PASS_USER_A" }
+  # - id: user_b          # same role + tenant as A -> horizontal BAC
+  #   role: standard
+  #   tenant: org_1
+  #   login: { email: "b+test@you.dev", password_env: "BB_PASS_USER_B" }
+  # - id: user_c          # different tenant -> isolation testing
+  #   role: standard
+  #   tenant: org_2
+  #   login: { email: "c+test@you.dev", password_env: "BB_PASS_USER_C" }
+  # - id: admin_a         # higher privilege -> vertical BAC
+  #   role: admin
+  #   tenant: org_1
+  #   login: { email: "adm+test@you.dev", password_env: "BB_PASS_ADMIN_A" }

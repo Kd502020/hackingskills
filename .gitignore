@@ -1,0 +1,52 @@
+# Engagement state — target data, credentials, sessions, evidence, findings.
+# Nothing under here belongs in a public repository.
+engagements/*
+!engagements/.gitkeep
+
+# Credential and session material, wherever it ends up.
+.secrets/
+.jars/
+.browser/
+identities.yaml
+*.token
+*.pass
+*.totp
+*.access
+*.jar
+*.cookie
+*.pem
+*.key
+.env
+.env.*
+
+# Anything a run produces.
+raw/
+delta/
+evidence/
+findings/
+report/
+runs/
+state/
+surface.json
+candidates.jsonl
+coverage.md
+app-model.md
+kickoff.md
+kickoff-cycle-*.md
+ESCALATION.md
+*.rejected
+
+# Local settings written per engagement.
+.claude-settings.json
+.claude/settings.local.json
+
+# Documents that should never be in a repo.
+*.pdf
+
+# OS and tooling noise.
+.DS_Store
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
