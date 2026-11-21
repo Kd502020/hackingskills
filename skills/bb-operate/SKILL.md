@@ -123,7 +123,10 @@ Diagnose and continue. None of these are questions for a human.
 the encodings in PayloadsAllTheThings for the class, then a different parameter
 position, then a different content type. Three attempts, then record
 `blocked-by-waf` in the candidate and move on; the bug may still be there and
-the note is what lets you come back to it.
+the note is what lets you come back to it. For the fuller bypass ladder —
+vendor fingerprinting, header/path/method/encoding tricks, sqlmap tamper
+scripts for WAF'd SQLi specifically — see `references/bypass-techniques.md`
+before burning your three attempts on guesses.
 
 **429, or responses slowing down** — you are at the target's limit even if
 you're under the engagement's. Drop the rate in `scope.yaml`, don't route

@@ -70,10 +70,6 @@ Maintain `coverage.md` per target using the table in that reference. It's what t
 
 ## Mode selection
 
-Two modes, with different entry requirements — one of them has a hard prerequisite.
-
-## Mode selection
-
 Ask if it isn't obvious from context. Most sessions end up doing both, in this order.
 
 | | Unauthenticated | Authenticated |
@@ -94,9 +90,9 @@ No credentials, so no setup beyond scope. Everything you touch here is reachable
 What's in reach without a session, by OWASP category:
 
 - **A02 misconfiguration** — files, backups, configs, source maps, `.git`, debug endpoints, exposed admin interfaces, verbose errors, CORS, TLS, subdomain takeover from dangling CNAMEs. Check the program page first: missing headers and clickjacking are accepted risk on many programs.
-- **A03 supply chain** — client-side dependencies with known CVEs, broken link hijacking, unclaimed package names referenced by the bundle.
+- **A03 supply chain** — client-side dependencies with known CVEs, broken link hijacking, unclaimed package names referenced by the bundle. See `references/dependency-confusion.md` for the ethically bounded PoC method if a candidate surfaces.
 - **A04 cryptographic** — token entropy on reset and invite flows, secrets in URLs, TLS configuration.
-- **A05 injection** — reflected XSS and any injection reachable pre-auth, scoped to what the stack makes plausible.
+- **A05 injection** — reflected XSS and any injection reachable pre-auth, scoped to what the stack makes plausible. See `references/injection.md` for SQLi/NoSQLi/command/SSTI/XXE/SSRF detail.
 - **A07 authentication** — registration, password reset, invitation and email-verification flows, OAuth callbacks, username enumeration, anything that issues a token before you have one.
 - **A01 auth bypass** — endpoints that should require a session and don't. The highest-value class here and the natural bridge into authenticated mode: build the endpoint inventory while logged in, then re-request every one of them with no session at all.
 
@@ -201,10 +197,11 @@ Beyond the object-level matrix, the classes worth walking: function-level access
 A01 is the biggest category by volume behind login, but A06 business logic is where the value is on a picked-over target — access control bugs get found by everyone running a matrix, logic bugs need someone who understood the product. Once the matrix is walked, weight your remaining time accordingly:
 
 - **A06 insecure design — the business logic work. Budget the most time here.** Read `references/logic-bugs.md`. This is the category automation cannot reach, because every request involved is well-formed, authenticated, and individually legitimate; the bug is the order, the value, the timing, or the combination. It is also, on any target that has been hunted before, where the remaining bugs are. Three questions drive it: what does the app assume I can't do, what's every path that isn't the intended one, and how many different features reach the same data.
-- **A05 injection** — authenticated input reaching an interpreter, scoped to the stack. Stored XSS in profile and content fields, SSTI where a template engine renders user input, injection in search, filter, and export parameters.
+- **A05 injection** — authenticated input reaching an interpreter, scoped to the stack. Stored XSS in profile and content fields, SSTI where a template engine renders user input, injection in search, filter, and export parameters. Full detail in `references/injection.md`; if the stack fingerprints to a known framework and version, check `references/framework-quickwins.md` first — several frameworks have a known 1-request RCE chain worth ruling in or out before a slower manual sweep.
 - **A07 authentication** — session invalidation, MFA enrolment, email change, account linking, the full takeover chains.
-- **A08 integrity** — deserialization and file upload where the model says the surface exists.
+- **A08 integrity** — deserialization and file upload where the model says the surface exists. Opaque tokens and cookies worth fingerprinting against `references/deserialization.md`'s wire-signature table before assuming they're just session IDs.
 - **A10 exceptional conditions** — do error paths enforce weaker authorization than the happy path? A malformed request that skips a check is a real finding. Resource exhaustion is not; it's out of scope.
+- **AI/LLM feature surface** — if the app embeds a chatbot, an AI search feature, or an MCP integration, that's still in scope under the usual access-control and injection lens, not a separate discipline. See `references/llm-ai-attacks.md`.
 
 ### Blind classes need a channel; execution needs a DOM
 
@@ -235,10 +232,15 @@ bbhunt browse <eng> dialog 'https://app.example.com/search?q=<img src=x onerror=
 
 | Read | When |
 |---|---|
-| `references/logic-bugs.md` | A06 and the business-logic budget. State machines, value manipulation, races, quota abuse, identity relationships, time logic, cross-feature interaction, failure paths. The deepest file here and the one with the best yield. |
+| `references/logic-bugs.md` | A06 and the business-logic budget. State machine violations, quantity/price/currency, races, quota abuse, identity relationships, time logic, cross-feature interaction, failure paths. The deepest file here and the one with the best yield. |
 | `references/api-testing.md` | The target is mostly an API — BOLA, BFLA, mass assignment, over-exposure, versioning and environments, GraphQL. Start here after `bbhunt api` finds a schema. |
 | `references/auth-flows.md` | Registration, reset, sessions, JWT, OAuth/OIDC, SAML, MFA. Every distinct way to become authenticated is a separate door; this enumerates them. |
 | `references/client-side.md` | XSS in all four flavours, postMessage, prototype pollution, CSPT, CSRF, CORS, cache poisoning and deception, and when clickjacking counts. Proof standard here is execution, never reflection. |
+| `references/injection.md` | SQLi, NoSQLi, command injection, SSTI, XXE, SSRF — differential and blind detection methods, minimum-proof per class. |
+| `references/deserialization.md` | Opaque tokens and cookies worth fingerprinting as serialized objects. Wire-signature table per language, gadget-chain tooling, the ASP.NET ViewState/padding-oracle chain. |
+| `references/llm-ai-attacks.md` | The target embeds a chatbot, AI search, or an MCP integration. Tool-description poisoning, RAG/indirect injection, system-prompt extraction, key harvesting. |
+| `references/framework-quickwins.md` | The stack fingerprints to a specific framework and version. Per-framework 1-request RCE chains, version-gated. |
+| `references/dependency-confusion.md` | An internal package name leaked and doesn't exist on the public registry yet. The only acceptable PoC method — callback-only, immediate unpublish after confirmation. |
 | `references/bac-matrix.md` | Before your first authenticated run. Short. |
 | `references/proof-standards.md` | Before your first session, without exception. |
 

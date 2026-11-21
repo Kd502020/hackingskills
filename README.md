@@ -4,7 +4,7 @@ An engagement harness for agent-driven security testing — bug bounty and contr
 
 > **Authorized testing only.** This drives real traffic at real systems. Use it against targets you have written permission to test: a bug bounty program that names the asset in scope, or a signed statement of work. `authorized_by` is a required field with no bypass flag, the scope filter is default-deny, and a pentest refuses to run outside its window — those are load-bearing, not decoration. Testing a system you are not authorized to test is a crime in most jurisdictions regardless of intent or outcome, and no part of this repository will help you do it. MIT licensed; the licence disclaims warranty and liability, and that includes how you use it.
 
-The split is deliberate. **Deterministic things live in code**: authorization gates, scope filtering, rate limits, the recon pipeline, the testing window. **Judgment lives in the agent**, driven by five skills. An agent can be argued out of a rule in a prompt; it cannot be argued out of a function that refuses to return.
+The split is deliberate. **Deterministic things live in code**: authorization gates, scope filtering, rate limits, the recon pipeline, the testing window. **Judgment lives in the agent**, driven by seven skills. An agent can be argued out of a rule in a prompt; it cannot be argued out of a function that refuses to return.
 
 This is manual-depth hunting executed by an AI, not automated scanning. Requests come from hypotheses, not from a template list. Proofs are harmless by construction.
 
@@ -153,7 +153,7 @@ Logins are declarative: write the flow into `identities.yaml` once and `bbhunt l
 
 ## The skills
 
-Six skills. Two set the rules for the run, four are the phases of work. Each is a `SKILL.md` plus reference files that are read on demand rather than loaded up front — the SKILL is the method, the references are the depth.
+Seven skills. Two set the rules for the run, four are the phases of work, and one turns a verified finding into a submission. Each is a `SKILL.md` plus reference files that are read on demand rather than loaded up front — the SKILL is the method, the references are the depth.
 
 ```
 bb-session     run discipline — budgets, reflection, escalation tiers
@@ -166,6 +166,8 @@ bb-understand  app-model.md — roles, objects, state machines, business rules
 bb-test        OWASP Top 10:2025, weighted toward business logic
      ↓
 bb-verify      independent validation, then a human presses send
+     ↓
+bb-report      platform formatting and the downgrade negotiation
 ```
 
 ### bb-session — how to run for hours without going wrong
@@ -189,6 +191,7 @@ It also draws the line on anti-automation controls: clear a CAPTCHA on *your own
 | Reference | What's in it |
 |---|---|
 | `references/tooling.md` | Per-command flag reference for every capability command, what each writes to disk, and a table of exactly which gate is enforced in which file |
+| `references/bypass-techniques.md` | The fuller 403/WAF bypass ladder once the three-attempt cap in the SKILL's own diagnostic table isn't enough — vendor fingerprinting, header/path/method/encoding tricks, sqlmap tamper scripts for WAF'd SQLi |
 
 ### bb-recon — discovery, scope-filtered
 
@@ -199,6 +202,7 @@ Runs the fourteen-stage pipeline and interprets it. The filter runs *before* any
 | `references/asset-discovery.md` | What each stage is *for* and which output to read first, ranked by yield: the delta, then archives, JS, certificates, dangling DNS, content discovery, and bruteforce last |
 | `references/projectdiscovery-tools.md` | Per-tool flags and install notes, for when a tool behaves unexpectedly |
 | `references/scope-rules.md` | Scope edge cases, wildcard traps, third-party assets. Read before writing a scope file |
+| `references/precedent-research.md` | Finding disclosed findings fast, before sinking hours into a hypothesis — tiered research order, fast-research-tool usage, key-verification guidance |
 
 The ranking matters more than the tooling. Most people run content discovery and bruteforce and skip archives and JavaScript; invert that.
 
@@ -222,6 +226,11 @@ OWASP Top 10:2025 across two modes, weighted toward business logic. Produces `ca
 | `references/api-testing.md` | BOLA, BFLA, mass assignment and over-exposure, auth at the API edge, resource consumption without crossing into DoS, versions and environments, and GraphQL |
 | `references/auth-flows.md` | Registration and account linking, password reset, session lifecycle, JWT, OAuth/OIDC, SAML, MFA — every distinct door into the app, tested against your own accounts |
 | `references/client-side.md` | Reflected/stored/DOM XSS, postMessage, prototype pollution, client-side path traversal, CSRF, CORS, cache poisoning and deception, and when clickjacking counts |
+| `references/injection.md` | SQLi, NoSQLi, command injection, SSTI, XXE, SSRF — differential and blind detection methods, minimum-proof per class |
+| `references/deserialization.md` | Wire-signature fingerprinting per language, gadget-chain tooling (ysoserial, PHPGGC), the ASP.NET ViewState/padding-oracle chain |
+| `references/llm-ai-attacks.md` | MCP tool-description poisoning, indirect/RAG injection with canary-token detection, system-prompt extraction, model/API-key harvesting |
+| `references/framework-quickwins.md` | Per-framework 1-request RCE chains (Spring Actuator, Log4Shell, Fastjson, ThinkPHP, Flask debug PIN, Tomcat Manager, Struts2, OFBiz, Confluence), version-gated |
+| `references/dependency-confusion.md` | The only acceptable PoC method — callback-only beacon, ARIN verification, immediate unpublish after confirmation |
 | `references/bac-matrix.md` | How to construct the access-control matrix and what each cell should return |
 | `references/owasp-coverage.md` | All ten categories mapped to what's actually testable black-box, with pointers into HowToHunt, WSTG, SecLists and PayloadsAllTheThings |
 | `references/proof-standards.md` | Per-class table of the smallest harmless action that proves each bug. Read before your first session |
@@ -237,6 +246,16 @@ Rebuilds each candidate independently and tries to disprove it. A candidate that
 | `references/report-template.md` | The report structure, and what triagers actually care about in order: reproduction steps that work, evidence of the consequence, honest impact |
 
 **Nothing auto-submits.** The output is a draft plus a checklist; a human reads one line and decides.
+
+### bb-report — formatting, and the negotiation afterward
+
+Everything here assumes a finding already cleared `bb-verify`'s human gate. This skill doesn't re-score anything — it formats the already-confirmed draft for the specific platform (HackerOne, Bugcrowd, Intigriti each read slightly differently), and it's what to reach for when a triager pushes back and the question is whether to concede or respond.
+
+| Reference | What's in it |
+|---|---|
+| `references/templates-h1.md`, `templates-bugcrowd.md`, `templates-intigriti.md` | Per-platform structure and conventions — VRT category, "Expected vs Actual," video over screenshots, whichever a given platform expects |
+| `references/cvss-reference.md` | Full 3.1 metric table, and exactly what changed in 4.0 |
+| `references/downgrade-counters.md` | Scripted response for each of the six standard triager objections — and the one rule that matters more than any script: concede when the pushback is correct |
 
 ### Using the skills without bbhunt
 
@@ -317,12 +336,17 @@ bbhunt/
 ├── templates/              scope, identities, and engagement permission scaffolds
 ├── skills/
 │   ├── bb-session/         run discipline
-│   ├── bb-operate/         + tooling — capability and autonomy doctrine
-│   ├── bb-recon/           + projectdiscovery-tools, scope-rules, asset-discovery
+│   ├── bb-operate/         + tooling, bypass-techniques — capability and autonomy doctrine
+│   ├── bb-recon/           + projectdiscovery-tools, scope-rules, asset-discovery,
+│   │                         precedent-research
 │   ├── bb-understand/      + app-model-template
 │   ├── bb-test/            + logic-bugs, api-testing, auth-flows, client-side,
-│   │                         bac-matrix, owasp-coverage, proof-standards
-│   └── bb-verify/          + report-template
+│   │                         bac-matrix, owasp-coverage, proof-standards,
+│   │                         injection, deserialization, llm-ai-attacks,
+│   │                         framework-quickwins, dependency-confusion
+│   ├── bb-verify/          + report-template
+│   └── bb-report/          + templates-h1, templates-bugcrowd, templates-intigriti,
+│                             cvss-reference, downgrade-counters
 └── engagements/<name>/     per-target state (gitignored)
 ```
 

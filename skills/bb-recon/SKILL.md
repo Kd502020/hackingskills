@@ -150,6 +150,10 @@ New assets are the whole point of re-running. A host that's been there for six m
 
 Write a `surface.json` capturing hosts, tech, endpoints, and params, plus a `delta/` directory with just the changes. Keep the raw tool output on disk but don't put it in front of the user.
 
+## Precedent research
+
+Before — or alongside — committing a session's budget to a hypothesis, check whether someone's already found something like it, on this target or a structurally similar one. Full workflow (tiered research order, preview.is-equivalent fast-research usage, fallback aggregator sources, and key-verification guidance) is in `references/precedent-research.md`. This is also a good moment to pull `bb-verify`'s duplicate-check step earlier than its usual place in the sequence — finding out a bug class is already well-trodden on this target before investing three hours in it beats finding out after.
+
 ## What to hand back
 
 A short written summary — not the raw files:
@@ -188,4 +192,5 @@ Only notify on the delta. A notification that fires every six hours with the sam
 - `references/scope-rules.md` — scope edge cases, wildcard traps, third-party assets. Read before writing a scope file.
 - `references/projectdiscovery-tools.md` — per-tool flag reference and install notes. Read when a tool behaves unexpectedly or you need a flag you don't remember.
 - `references/asset-discovery.md` — what the pipeline stages are for and which outputs are worth reading: archives, certificates, JavaScript, dangling DNS, ports, bruteforce, content and parameter discovery, and how to read the delta. Read it after your first `bbhunt recon`, when you have output in `raw/` and need to know which file to open first.
+- `references/precedent-research.md` — finding disclosed findings fast before sinking hours into a hypothesis. Read it whenever a hypothesis feels plausible but you haven't checked whether it's already been reported.
 - `scripts/scope_filter.py` — deterministic in/out-of-scope filter. Always use it; never substitute judgment.
