@@ -106,6 +106,7 @@ Testing your own second factor is fine — the seed is in `.secrets/` and `bbhun
 - **Alternative paths that skip it**: the mobile app, an API key, an old session, "remember this device" (is the device token bound to anything?), SSO, or password reset. If reset yields a logged-in session without a second factor, the factor is optional.
 - **The verification response leaks the answer**, or the code is validated client-side, or the same code is accepted twice.
 - **No attempt limit.** Report the *absence of a limit* — observed by a small number of deliberately wrong codes against your own account — and stop. Do not run a code-guessing campaign; that is a credential attack whatever the target.
+- **Mechanical bypass checklist for the verification endpoint itself** — response/status-code tampering, input type confusion, OTP leakage on the generation response, identifier mismatch, cross-account and cross-flow code reuse, race conditions on single-use codes, and header-based side doors into legacy multi-step flows. See `references/otp-mfa-bypass.md` for the full checklist; same two-account, no-brute-force rules apply.
 
 ## 8. Rate limiting and lockout, honestly
 

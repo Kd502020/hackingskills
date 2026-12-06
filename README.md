@@ -225,6 +225,7 @@ OWASP Top 10:2025 across two modes, weighted toward business logic. Produces `ca
 | `references/logic-bugs.md` | The deepest file here and the best yield. State machine violations, quantity/price/currency, races, quota abuse, identity relationships, time logic, cross-feature interaction, failure paths — and how to prove each without causing damage |
 | `references/api-testing.md` | BOLA, BFLA, mass assignment and over-exposure, auth at the API edge, resource consumption without crossing into DoS, versions and environments, and GraphQL |
 | `references/auth-flows.md` | Registration and account linking, password reset, session lifecycle, JWT, OAuth/OIDC, SAML, MFA — every distinct door into the app, tested against your own accounts |
+| `references/otp-mfa-bypass.md` | Mechanical OTP/2FA verification-endpoint checklist — response/status-code tampering, type confusion, OTP leakage, identifier mismatch, cross-account and cross-flow code reuse, race conditions, header-based side doors. Companion to `auth-flows.md` §7 |
 | `references/client-side.md` | Reflected/stored/DOM XSS, postMessage, prototype pollution, client-side path traversal, CSRF, CORS, cache poisoning and deception, and when clickjacking counts |
 | `references/injection.md` | SQLi, NoSQLi, command injection, SSTI, XXE, SSRF — differential and blind detection methods, minimum-proof per class |
 | `references/deserialization.md` | Wire-signature fingerprinting per language, gadget-chain tooling (ysoserial, PHPGGC), the ASP.NET ViewState/padding-oracle chain |
@@ -340,8 +341,8 @@ bbhunt/
 │   ├── bb-recon/           + projectdiscovery-tools, scope-rules, asset-discovery,
 │   │                         precedent-research
 │   ├── bb-understand/      + app-model-template
-│   ├── bb-test/            + logic-bugs, api-testing, auth-flows, client-side,
-│   │                         bac-matrix, owasp-coverage, proof-standards,
+│   ├── bb-test/            + logic-bugs, api-testing, auth-flows, otp-mfa-bypass,
+│   │                         client-side, bac-matrix, owasp-coverage, proof-standards,
 │   │                         injection, deserialization, llm-ai-attacks,
 │   │                         framework-quickwins, dependency-confusion
 │   ├── bb-verify/          + report-template
