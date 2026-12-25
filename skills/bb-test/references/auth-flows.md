@@ -15,6 +15,7 @@ Contents:
 - [6. SAML](#6-saml)
 - [7. Multi-factor](#7-multi-factor)
 - [8. Rate limiting and lockout, honestly](#8-rate-limiting-and-lockout-honestly)
+- [9. Credential binding and account-linking abuse](#9-credential-binding-and-account-linking-abuse)
 - [Reporting](#reporting)
 
 ## The method
@@ -35,6 +36,8 @@ Record the list in `app-model.md`. Then for each: what does it verify, what does
 - **Domain-based auto-join.** Products that auto-add anyone with a company domain to that company's workspace. Register with a subdomain-ish or lookalike variant and see what the matcher accepts.
 - **Account linking without re-authentication.** Can you attach your OAuth identity to a session you did not fully authenticate?
 - **Registration overwriting an existing account** — re-registering an existing email that resets its password or its role rather than erroring.
+
+A related but distinct bug lives one step later in the account's life, after registration — see §9 for adding a *new* login method to an account that already has one, authorized by a token alone.
 
 ## 2. Password reset
 
@@ -118,6 +121,32 @@ Testing your own second factor is fine — the seed is in `.secrets/` and `bbhun
 - Report it as one finding with the mechanism, not as a headline severity on its own.
 
 Lockout has the mirror problem: a lockout you can trigger against another account is a denial of service against that user, which means testing it against anyone but your own accounts is out of bounds. Trigger it on your own account, note that it can be triggered by an unauthenticated party knowing only an email address, and stop.
+
+## 9. Credential binding and account-linking abuse
+
+Distinct from §1: this is not about *linking* at registration time, it's about **adding a new authentication factor to an account that already has one**, mid-lifetime, and who gets to authorize that.
+
+Apps commonly expose an "add a password" or "add login method" endpoint for accounts that started out SSO-only — the user signed up with Google, never set a password, and later wants one. The natural implementation issues this as: caller has a valid session/bearer token, body carries the new email+password, done. That's correct for the SSO-only case the developer had in mind, and wrong the moment the same endpoint is reachable by an account that *already* has another login method — because then "has a valid token" is the only thing standing between an attacker with a stolen token and a brand-new, attacker-chosen credential on someone else's account.
+
+**What makes this a takeover rather than a credential add:**
+
+- The newly bound email/password becomes the account's `primary` and/or password-recovery address, without an out-of-band confirmation (no email verification link, no re-auth).
+- A subsequent change-email or change-password call accepts the password the attacker just set as `currentPassword`/`old_password` — so one weak step becomes a second, compounding one.
+- The original login method (the victim's real SSO/social identity) can be unlinked using the token alone, with no re-authentication.
+- Re-registering via the original provider afterward creates a **new, empty account** rather than recovering the old one, and there's no self-service path back in.
+
+Any one of these alone is a real bug. All four together is a full, permanent, victim-unrecoverable account takeover from nothing more than a stolen bearer token — which is why this is worth testing even when your only token-theft vector elsewhere in the assessment felt low-severity on its own: this is the amplifier that turns it into the headline finding. See `client-side.md`'s proof/reporting section for the companion point about *how* a token commonly gets exposed to script in the first place.
+
+**Test, on your own two accounts, same shape every time:**
+
+1. Pull the full account-settings client code — including any source map still present (`//# sourceMappingURL`, an older unminified build) — and inventory every credential-mutation endpoint: add-login, link-identity, change-email, change-password, unlink/remove-provider. These are frequently undocumented in any schema because they were never meant to be called directly by a user.
+2. For the add-login/add-password endpoint specifically: call it as user_a, with user_a's own valid token, targeting user_a's own account that already has another login method (not a fresh SSO-only signup — the SSO-only case is the one this endpoint is legitimately for). Confirm whether it's accepted with no current-password check.
+3. Read back the account's login-method list before and after. Did the new credential become `primary` or the recovery address?
+4. Try the change-email/change-password endpoints using the password you just added as the "current" one.
+5. Try unlinking the original login method with the token alone.
+6. If every step up to here succeeds, you have proven the full chain on your own account — stop there. Do not attempt any of this on an account you don't own; the moment it isn't your own token, this is Tier 3.
+
+**Report it as a chain, not four separate findings.** The severity is in the combination — each step individually might be argued down on its own ("so what if you can add a login method"), but the chain from token → new primary credential → unlinked original → unrecoverable account is what a triager needs to see end to end. If some steps work and others are blocked (for example the add succeeds but change-email still demands the *original* password), say exactly which links hold and which don't — a partial chain with one link proven blocked is still a useful, honest report, and often still worth a lower-severity submission on its own.
 
 ## Reporting
 

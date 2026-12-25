@@ -46,6 +46,34 @@ The fragment (`#…`) is the highest-yield source and it never reaches the serve
 
 Client-side template injection is the framework variant: `{{7*7}}` or `${7*7}` in a value that a template engine later evaluates in the browser. If `49` renders, follow the framework's sandbox-escape chain.
 
+**Redirect-sanitizer bypass via non-special URL scheme.** A specific, reliable bypass for the common pattern "take the redirect/`next`/`return` parameter, parse it, strip the scheme and host, trust the remaining path as relative." The sanitizer typically looks like:
+
+```javascript
+const u = new URL(value, "https://target.com");
+if (!u.pathname.startsWith("//")) return u.pathname + u.search;
+return "/app/home";
+```
+
+This assumes stripping the parsed scheme makes the rest inert. It doesn't, because the WHATWG URL parser treats any scheme outside its "special" list (`http`, `https`, `ws`, `wss`, `ftp`, `file`) as opaque, and dumps everything after the colon into `.pathname` verbatim — including a second, active scheme:
+
+```javascript
+new URL("lol:javascript:alert(1)", "https://target.com")
+// → { protocol: "lol:", pathname: "javascript:alert(1)" }
+```
+
+The sanitizer sees a `pathname` that doesn't start with `//`, blesses it as a safe relative path, and hands it to a navigation sink (`location.href`, `location.assign`) which re-parses the string under normal URL-bar rules and executes it as a `javascript:` URI.
+
+Detection: substitute any non-special scheme in front of the real payload on every parameter that reaches a redirect/return sanitizer — `lol:javascript:...`, `foo:javascript:...`, `x:data:text/html,...`. Confirm in console first: `new URL(candidate, origin).pathname` should equal your embedded payload. Then send it to the real parameter and confirm via `bbhunt browse <eng> dialog`, not by reading the response body — this bug is invisible server-side and only exists at the sink.
+
+**Payload construction once a keyword filter blocks the obvious form.** A WAF or denylist in front of the parameter commonly blocks literal `alert`, `(`, `)`, `<`, `>`, `data:`, `onerror=` but doesn't normalize before matching. Useful primitives, roughly in order of how often they clear a filter:
+
+- String concatenation to build a blocked word at runtime (`'dat'+'a:'`).
+- Hex/unicode escapes in place of the literal character (`\x3c` for `<`).
+- A `javascript:` URL whose expression evaluates to a **string** gets rendered by the browser as an HTML document (completion-value semantics) — so `javascript:'<script src=...></script>'` loads a script without a single `<script>` tag ever appearing in the sent request, because the tag only exists in the evaluated completion value.
+- A remote or `data:` URL as the script source moves the actual exploit code out of the filtered parameter entirely — only a short loader has to pass the filter.
+
+Test each blocked token individually against the filter before assuming the whole payload needs rebuilding — usually two or three words are doing all the blocking, and the WAF rarely decodes the same way the sink does.
+
 ## 3. postMessage
 
 Under-tested because it requires reading the listener, and worth the reading.
@@ -133,5 +161,7 @@ bbhunt browse <eng> shot 'https://target/path?q=<payload>'   # screenshot for th
 `alert(1)` — or better, `alert(document.domain)`, which shows the executing origin and settles "but that's a different domain" in one screenshot. Never a payload that exfiltrates, persists, or touches another user's session. `proof-standards.md` is the authority.
 
 **Say who sees it.** Client-side impact is entirely about the audience. State plainly: does the payload execute for the attacker only (self-XSS, worth nothing), for anyone with a link (reflected), for every viewer of a shared object (stored), or for an administrator (stored, high). Trace it and say which.
+
+**Check what the compromise actually hands you.** Not every XSS result is equal even at the same "who sees it" tier. If the origin exposes a long-lived bearer/API token to page JavaScript — via a bootstrap/profile endpoint, a JS global, or readable storage — rather than relying only on an `HttpOnly` session cookie, that changes the finding materially: the stolen credential is replayable outside the browser entirely (`curl` with the bearer header), which sidesteps `SameSite`, `HttpOnly`, and even CSP, because none of those protect a credential the app handed to its own script. Confirm by requesting the profile/bootstrap endpoint from within the proof and checking whether the response includes something that still authenticates when replayed from a plain HTTP client — not a browser — in a later, separate request. State this explicitly in the report: "the exposed token is accepted as a bearer credential outside any browser session" is a stronger and more specific severity argument than "cookies can be stolen." If the account also exposes a credential-binding/add-login endpoint, see `auth-flows.md` §9 — that's the chain that turns this kind of token theft into a permanent account takeover rather than a session hijack.
 
 **Clean up stored payloads.** If you stored something, remove it and record both the storing and the removal in `artifacts.md`. A test payload left rendering in a production admin panel is a real problem you created.

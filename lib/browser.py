@@ -106,6 +106,7 @@ class CDP:
         profile = guard.root / ".browser" / identity
         profile.mkdir(parents=True, exist_ok=True)
         argv = [find_chrome(),
+                f"--user-agent={guard.user_agent}",
                 f"--remote-debugging-port={port}", f"--user-data-dir={profile}",
                 "--no-first-run", "--no-default-browser-check", "--disable-gpu",
                 "--use-mock-keychain", "--password-store=basic",
@@ -253,7 +254,8 @@ class CDP:
             self.g.trace({"identity": self.identity, "url": url, "via": "browser",
                           "method": req.get("method")})
 
-        headers = dict(req.get("headers", {}))
+        headers = {k: v for k, v in req.get("headers", {}).items()
+                   if k.lower() not in ("user-agent", "x-bug-bounty")}
         headers.update(self.g.headers())
         self._send_raw({"method": "Fetch.continueRequest",
                         "params": {"requestId": rid,

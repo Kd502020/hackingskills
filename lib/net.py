@@ -150,9 +150,12 @@ class Guard:
         Some programs require the contact address in the User-Agent rather
         than a custom header; roe.user_agent_contact covers that case.
         """
+        base = (self.eng.roe.get("user_agent") or UA_BASE).strip()
         contact = (self.eng.roe.get("user_agent_contact")
                    or self.eng.roe.get("handle") or "")
-        return f"{UA_BASE} (bugbounty {contact})" if contact else UA_BASE
+        if "bugbounty" in base:
+            return base
+        return f"{base} (bugbounty {contact})" if contact else base
 
     # -- the trace -----------------------------------------------------
 
